@@ -386,7 +386,7 @@ public class MiraLeaderboardsPlugin extends JavaPlugin implements Listener {
     }
 
     private String currentSeasonId() {
-        if (!Bukkit.getPluginManager().isPluginEnabled("MiraSeasons")) return "";
+        if (!Bukkit.getPluginManager().isPluginEnabled("ValkyriaSeasons") && !Bukkit.getPluginManager().isPluginEnabled("MiraSeasons")) return "";
         RegisteredServiceProvider<MiraSeasonsApi> registration =
                 Bukkit.getServicesManager().getRegistration(MiraSeasonsApi.class);
         if (registration == null || registration.getProvider() == null) return "";
@@ -719,7 +719,18 @@ public class MiraLeaderboardsPlugin extends JavaPlugin implements Listener {
                     : Optional.of(values.getLast().timestamp());
         }
 
-        synchronized void resetEndedSeason(String season) {
+        synchronized List<Map<String, Object>> champions(String season) {
+            List<Map<String, Object>> out = new ArrayList<>();
+            for (var board : history.entrySet()) {
+                board.getValue().stream().filter(s -> s.reason().equalsIgnoreCase("season-end:" + season))
+                    .findFirst().ifPresent(s -> s.entries().stream().filter(e -> e.rank() == 1 && Double.isFinite(e.score()))
+                        .findFirst().ifPresent(e -> out.add(Map.of("board", board.getKey(), "id", e.stableId(),
+                            "name", e.displayName(), "score", e.score()))));
+            }
+            return List.copyOf(out);
+        }
+
+        synchronized void archiveSeason(String season) {
             for (Board board : boards.values()) {
                 if (board.scope != BoardScope.SEASONAL) continue;
                 if (!board.seasonId.isBlank() && !board.seasonId.equalsIgnoreCase(season))
@@ -731,6 +742,14 @@ public class MiraLeaderboardsPlugin extends JavaPlugin implements Listener {
                 String reason = "season-end:" + season;
                 if (history.getOrDefault(board.id, List.of()).stream().noneMatch(s -> reason.equals(s.reason())))
                     snapshot(board.id, reason);
+            }
+            saveSnapshots();
+        }
+
+        synchronized void resetEndedSeason(String season) {
+            archiveSeason(season);
+            for (Board board : boards.values()) {
+                if (board.scope != BoardScope.SEASONAL) continue;
                 board.entries.clear();
                 invalidate(board.id);
             }
@@ -947,7 +966,13 @@ public class MiraLeaderboardsPlugin extends JavaPlugin implements Listener {
                 yaml.set("boards." + board.getKey(), snapshots);
             }
             try {
-                yaml.save(snapshotFile);
+                java.nio.file.Path target = snapshotFile.toPath().toAbsolutePath();
+                java.nio.file.Files.createDirectories(target.getParent());
+                java.nio.file.Path temp = java.nio.file.Files.createTempFile(target.getParent(), "snapshots-", ".tmp");
+                try {
+                    yaml.save(temp.toFile());
+                    java.nio.file.Files.move(temp, target, java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                } finally { java.nio.file.Files.deleteIfExists(temp); }
             } catch (IOException exception) {
                 throw new IllegalStateException("Failed to save snapshots.yml", exception);
             }
@@ -1071,6 +1096,19 @@ public class MiraLeaderboardsPlugin extends JavaPlugin implements Listener {
         if (!"SEASONAL_LEADERBOARDS".equals(target) || season == null || !season.matches("[A-Za-z0-9_-]{1,48}") || !org.bukkit.Bukkit.isPrimaryThread() || !org.bukkit.Bukkit.getOnlinePlayers().isEmpty() || boards == null)
             throw new IllegalStateException("Invalid seasonal reset or active players");
     }
+    /** Capture final standings before any seasonal publisher is reset. */
+    public void archiveSeasonStandings(String season) {
+        if (boards == null || !Bukkit.isPrimaryThread() || season == null || !season.matches("[A-Za-z0-9_-]{1,48}"))
+            throw new IllegalStateException("Cannot archive seasonal standings");
+        boards.archiveSeason(season);
+    }
+
+    /** Plain Java values for the Seasons integration; no new classloader dependency. */
+    public List<Map<String, Object>> seasonChampions(String season) {
+        if (boards == null) return List.of();
+        return boards.champions(season);
+    }
+
     public void resetSeasonData(String target, String season) throws Exception {
         validateSeasonReset(target, season);
         boards.resetEndedSeason(season);
