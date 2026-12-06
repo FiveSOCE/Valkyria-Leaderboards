@@ -89,6 +89,11 @@ public class MiraLeaderboardsPlugin extends JavaPlugin implements Listener {
                 msg(sender, "&6Leaderboards: &f" + (boards.boardIds().isEmpty() ? "None" : String.join(", ", boards.boardIds())));
                 return true;
             }
+            if (args[0].equalsIgnoreCase("history")) {
+                if (args.length < 3) { msg(sender, "&e/leaderboard history <season> <board> [page]"); return true; }
+                showArchived(sender, args[1], args[2], args.length >= 4 ? parseInt(args[3], 1) : 1);
+                return true;
+            }
             int page = args.length >= 2 ? parseInt(args[1], 1) : 1;
             showText(sender, args[0], page);
             return true;
@@ -264,6 +269,16 @@ public class MiraLeaderboardsPlugin extends JavaPlugin implements Listener {
         } else if (raw == 53) {
             openGui(player, holder.board(), holder.page() + 1);
         }
+    }
+
+    private void showArchived(CommandSender sender, String season, String board, int requestedPage) {
+        Snapshot archived = boards.snapshots(board, Integer.MAX_VALUE).stream()
+                .filter(s -> s.reason().equalsIgnoreCase("season-end:" + season))
+                .findFirst().orElse(null);
+        if (archived == null) { msg(sender, "&7No final standings recorded for that season and board."); return; }
+        var page = core.pagination().page(archived.entries(), requestedPage, 10);
+        msg(sender, "&6" + board + " &7| Season " + season + " | Page " + page.page() + "/" + page.pages());
+        for (SnapshotEntry entry : page.values()) msg(sender, "&e#" + entry.rank() + " &f" + entry.displayName() + " &8- &a" + format(entry.score()));
     }
 
     private void showText(CommandSender sender, String rawBoard, int requestedPage) {
@@ -673,7 +688,11 @@ public class MiraLeaderboardsPlugin extends JavaPlugin implements Listener {
             List<Snapshot> list = history.computeIfAbsent(id, ignored -> new ArrayList<>());
             list.add(snapshot);
             int keep = Math.max(1, plugin.getConfig().getInt("snapshot.history-limit", 48));
-            while (list.size() > keep) list.removeFirst();
+            while (list.stream().filter(s -> !s.reason().startsWith("season-end:")).count() > keep) {
+                int oldest = 0;
+                while (list.get(oldest).reason().startsWith("season-end:")) oldest++;
+                list.remove(oldest);
+            }
             invalidate(id);
             saveSnapshots();
             return true;
@@ -730,7 +749,9 @@ public class MiraLeaderboardsPlugin extends JavaPlugin implements Listener {
                 }
                 if (board.seasonId.equalsIgnoreCase(newSeasonId)) continue;
 
-                snapshot(board.id, "season-end:" + board.seasonId);
+                String archiveReason = "season-end:" + board.seasonId;
+                if (history.getOrDefault(board.id, List.of()).stream().noneMatch(s -> archiveReason.equals(s.reason())))
+                    snapshot(board.id, archiveReason);
                 int removed = board.entries.size();
                 board.entries.clear();
                 String previous = board.seasonId;
